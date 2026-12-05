@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeft, CheckCircle, ChevronDown, ChevronRight, Clock, Link2, Loader2, ShieldAlert, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle, ChevronDown, ChevronRight, Clock, Link2, Loader2, PenLine, ShieldAlert, Terminal, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
@@ -27,7 +27,7 @@ function localInputValue(date) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-const emptyForm = () => ({ kind: "ACTION", approvedBy: "", summary: "", earlier: false, occurredAt: "", targetAddress: "", tool: "", command: "", output: "", correctsSeq: "" });
+const emptyForm = () => ({ kind: "ACTION", approvedBy: "", summary: "", earlier: false, occurredAt: "", targetAddress: "", tool: "", command: "", output: "", correctsSeq: "", writesUpSeq: "" });
 
 // Standalone at /engagements/:engagementId/log, or embedded as a tab of the
 // engagement's home page (engagementId passed in, own header hidden).
@@ -46,14 +46,19 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
     const [expanded, setExpanded] = useState({});
     const [moreOpen, setMoreOpen] = useState(false);
     const [scopeAddresses, setScopeAddresses] = useState([]);
+    // Captured entries -- commands recorded by a tool as they ran -- can
+    // outnumber written ones many times over, so they are fetched only when asked for.
+    const [showCaptured, setShowCaptured] = useState(false);
+    const [counts, setCounts] = useState(null);
     const summaryRef = useRef(null);
 
     const load = useCallback(async () => {
         try {
             // Every entry, a page at a time, in order.
             const all = [];
+            const kinds = showCaptured ? "" : "&kinds=ACTION,DECISION";
             for (let after = 0; ; ) {
-                const res = await fetch(`${API}/engagement/${engagementId}/log?after=${after}&limit=500`, { headers: authHeaders() });
+                const res = await fetch(`${API}/engagement/${engagementId}/log?after=${after}&limit=500${kinds}`, { headers: authHeaders() });
                 if (!res.ok) throw new Error(`Could not load the log (${res.status})`);
                 const page = await res.json();
                 all.push(...page);
@@ -61,6 +66,8 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                 after = page[page.length - 1].seq;
             }
             setEntries(all);
+            const tally = await fetch(`${API}/engagement/${engagementId}/log/counts`, { headers: authHeaders() });
+            setCounts(tally.ok ? await tally.json() : null);
             const verify = await fetch(`${API}/engagement/${engagementId}/log/verify`, { headers: authHeaders() });
             setChain(verify.ok ? await verify.json() : null);
             setLoadError("");
@@ -69,10 +76,11 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
         } finally {
             setLoading(false);
         }
-    }, [engagementId]);
+    }, [engagementId, showCaptured]);
+
+    useEffect(() => { load(); }, [load]);
 
     useEffect(() => {
-        load();
         fetch(`${API}/engagement/${engagementId}`, { headers: authHeaders() })
             .then((r) => (r.ok ? r.json() : null)).then(setEngagement).catch(() => {});
         fetch(`${API}/scope/engagement/${engagementId}`, { headers: authHeaders() })
@@ -83,7 +91,25 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
             .then((r) => (r.ok ? r.json() : []))
             .then((list) => setUsers(Object.fromEntries(list.map((u) => [u.id, u.name || u.username]))))
             .catch(() => {});
-    }, [engagementId, load]);
+    }, [engagementId]);
+
+    const writtenUpBy = useMemo(() => {
+        const map = {};
+        for (const e of entries) if (e.writesUpSeq) (map[e.writesUpSeq] ||= []).push(e.seq);
+        return map;
+    }, [entries]);
+
+    // Start an entry that is the account, in words, of a captured one: what was
+    // run is carried over, why and what it showed is the person's to write.
+    const writeUp = (e) => {
+        setForm({
+            ...emptyForm(), writesUpSeq: e.seq, earlier: true, occurredAt: localInputValue(new Date(e.occurredAt)),
+            targetAddress: e.targetAddress || "", tool: e.tool || "", command: e.command || "",
+        });
+        setFormError(null);
+        summaryRef.current?.focus();
+        summaryRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    };
 
     const correctedBy = useMemo(() => {
         const map = {};
@@ -112,6 +138,7 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
         if (form.earlier && form.occurredAt) body.occurredAt = new Date(form.occurredAt).toISOString();
         for (const field of ["targetAddress", "tool", "command", "output"]) if (form[field].trim()) body[field] = form[field];
         if (form.correctsSeq) body.correctsSeq = Number(form.correctsSeq);
+        if (form.writesUpSeq) body.writesUpSeq = Number(form.writesUpSeq);
         try {
             const res = await fetch(`${API}/engagement/${engagementId}/log`, {
                 method: "POST",
@@ -122,7 +149,7 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
             if (!res.ok) {
                 setFormError({ field: data.field, message: data.error || "Could not save the entry" });
                 // Show the field at fault if it is in the collapsed section.
-                if (["occurredAt", "command", "output", "correctsSeq"].includes(data.field)) setMoreOpen(true);
+                if (["occurredAt", "command", "output", "correctsSeq", "writesUpSeq"].includes(data.field)) setMoreOpen(true);
                 return;
             }
             // Keep target and tool: the next entry is usually about the same thing.
@@ -188,6 +215,15 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                         {form.kind === "DECISION" ? "A decision: what was decided, and who authorised it." : "An action: something the team did."}
                     </span>
                 </div>
+                {form.writesUpSeq && (
+                    <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-sm text-indigo-800 dark:border-indigo-800 dark:bg-indigo-900/20 dark:text-indigo-200">
+                        <PenLine size={14} />
+                        <span>Writing up captured entry #{form.writesUpSeq}. Say what it was for and what it showed.</span>
+                        <button type="button" onClick={() => setForm(emptyForm())} className="ml-auto rounded p-0.5 hover:bg-indigo-100 dark:hover:bg-indigo-900/40" title="Start a fresh entry instead">
+                            <X size={14} />
+                        </button>
+                    </div>
+                )}
                 <textarea
                     ref={summaryRef}
                     rows={2}
@@ -244,7 +280,7 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                             Corrects entry
                             <select value={form.correctsSeq} onChange={set("correctsSeq")} className={`${inputClass("correctsSeq")} w-auto`}>
                                 <option value="">none</option>
-                                {[...entries].reverse().map((e) => (
+                                {[...entries].reverse().filter((e) => e.kind !== "CAPTURED").map((e) => (
                                     <option key={e.seq} value={e.seq}>#{e.seq}: {e.summary.slice(0, 60)}</option>
                                 ))}
                             </select>
@@ -253,6 +289,15 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                 )}
                 {formError && <p className="text-sm text-red-600 dark:text-red-400">{formError.message}</p>}
             </form>
+
+            {counts?.CAPTURED > 0 && (
+                <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                    <input type="checkbox" checked={showCaptured} onChange={(e) => setShowCaptured(e.target.checked)} />
+                    <Terminal size={14} className="text-gray-500" />
+                    Show {counts.CAPTURED} captured {counts.CAPTURED === 1 ? "entry" : "entries"}
+                    <span className="text-xs text-gray-500">recorded by a tool as the work happened, not written by a person</span>
+                </label>
+            )}
 
             {loading ? (
                 <div className="flex justify-center py-8"><Loader2 className="animate-spin text-gray-400" /></div>
@@ -266,6 +311,35 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                         const verdict = e.scopeVerdict && VERDICTS[e.scopeVerdict];
                         const lag = new Date(e.recordedAt) - new Date(e.occurredAt);
                         const open = expanded[e.seq];
+                        if (e.kind === "CAPTURED") {
+                            return (
+                                <li key={e.seq} className="rounded-lg border border-dashed border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-800/40 px-4 py-2">
+                                    <div className="flex flex-wrap items-center gap-2 text-xs text-gray-600 dark:text-gray-400">
+                                        <span className="font-mono">#{e.seq}</span>
+                                        <span>{formatTime(e.occurredAt)}</span>
+                                        <span>· {users[e.operator] || e.operator.slice(0, 8)}</span>
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600">
+                                            <Terminal size={12} /> captured · {e.source}
+                                        </span>
+                                        {verdict && (
+                                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${verdict.className}`} title={`Judged on ${e.targetAddress}, the first address in the command`}>
+                                                {e.scopeVerdict === "IN_SCOPE" ? <CheckCircle size={12} /> : e.scopeVerdict === "OUT_OF_SCOPE" ? <XCircle size={12} /> : <AlertTriangle size={12} />}
+                                                {verdict.label}
+                                            </span>
+                                        )}
+                                        {writtenUpBy[e.seq]
+                                            ? <span className="text-indigo-700 dark:text-indigo-300">written up in {writtenUpBy[e.seq].map((n) => `#${n}`).join(", ")}</span>
+                                            : (
+                                                <button type="button" onClick={() => writeUp(e)} className="ml-auto inline-flex items-center gap-1 rounded border border-gray-300 dark:border-gray-600 px-2 py-0.5 text-gray-700 dark:text-gray-300 hover:bg-white dark:hover:bg-gray-700">
+                                                    <PenLine size={12} /> Write up
+                                                </button>
+                                            )}
+                                    </div>
+                                    {e.command && <pre className="mt-1.5 text-xs font-mono whitespace-pre-wrap break-all text-gray-800 dark:text-gray-200">{e.command}</pre>}
+                                    <p className="mt-1 text-xs text-gray-500">{e.summary}</p>
+                                </li>
+                            );
+                        }
                         return (
                             <li key={e.seq} className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-4">
                                 <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -289,6 +363,7 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                                             Decision · approved by {e.approvedBy}
                                         </span>
                                     )}
+                                    {e.writesUpSeq && <span className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400"><Terminal size={12} /> writes up #{e.writesUpSeq}</span>}
                                     {e.correctsSeq && <span className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400"><Link2 size={12} /> corrects #{e.correctsSeq}</span>}
                                     {correctedBy[e.seq] && <span className="text-xs text-amber-700 dark:text-amber-400">corrected by {correctedBy[e.seq].map((s) => `#${s}`).join(", ")}</span>}
                                 </div>
