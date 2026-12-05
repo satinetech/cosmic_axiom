@@ -65,6 +65,23 @@ describe("format 2: decisions", () => {
     });
 });
 
+describe("format 3: captured entries", () => {
+    const v2 = { ...sample, format: 2, kind: "ACTION", approvedBy: null };
+    const v3 = { ...v2, format: 3, source: null, writesUpSeq: null };
+
+    test("covers source and writesUpSeq, and differs from v2", () => {
+        assert.equal(JSON.parse(canonical(v3))[0], "oplog-v3");
+        assert.notEqual(digest(v3), digest(v2));
+        assert.notEqual(digest({ ...v3, kind: "CAPTURED", source: "ws-1 shell" }), digest({ ...v3, kind: "CAPTURED", source: "ws-2 shell" }));
+        assert.notEqual(digest({ ...v3, writesUpSeq: 4 }), digest(v3));
+    });
+
+    test("v2 is unchanged, so entries written before capture still verify", () => {
+        assert.equal(JSON.parse(canonical(v2)).length, 18);
+        assert.equal(digest({ ...v2, source: "ignored", writesUpSeq: 9 }), digest(v2));
+    });
+});
+
 describe("scope", () => {
     const scopes = [
         { address: "10.0.0.0/24", inScope: true },
@@ -203,11 +220,11 @@ describe("the chain, in MySQL", { skip: url ? false : "TEST_DATABASE_URL not set
         await assert.rejects(db.engagement.delete({ where: { id: engagement.id } }), (e) => e.code === "P2003");
     });
 
-    test("a decision needs who approved it, and is written in format 2", async () => {
+    test("a decision needs who approved it", async () => {
         await assert.rejects(append({ summary: "Disable the account", kind: "DECISION" }), (e) => e.field === "approvedBy");
         await assert.rejects(append({ summary: "x", kind: "VOTE" }), (e) => e.field === "kind");
         const d = await append({ summary: "Disable jsmith's account", kind: "DECISION", approvedBy: "  Client CISO  " });
-        assert.deepEqual([d.kind, d.approvedBy, d.format], ["DECISION", "Client CISO", 2]);
+        assert.deepEqual([d.kind, d.approvedBy, d.format], ["DECISION", "Client CISO", 3]);
         assert.deepEqual(await verifyChain(db, engagement.id), { ok: true, entries: 1 });
     });
 
@@ -238,6 +255,49 @@ describe("the chain, in MySQL", { skip: url ? false : "TEST_DATABASE_URL not set
         await append({ summary: "x", kind: "DECISION", approvedBy: "IT lead" });
         await db.$executeRaw`UPDATE OperatorLogEntry SET format = 1, kind = 'ACTION', approvedBy = NULL WHERE seq = 1`;
         assert.equal((await verifyChain(db, engagement.id)).ok, false);
+    });
+
+    test("a captured entry says what recorded it, and only a captured entry does", async () => {
+        await assert.rejects(append({ summary: "nmap", kind: "CAPTURED" }), (e) => e.field === "source");
+        await assert.rejects(append({ summary: "nmap", source: "ws-1 shell" }), (e) => e.field === "source");
+        await assert.rejects(append({ summary: "nmap", kind: "CAPTURED", source: "x".repeat(121) }), (e) => e.field === "source");
+        const c = await append({ summary: "Shell command on ws-1", kind: "CAPTURED", source: " ws-1 shell ", command: "nmap -sV 10.0.0.9", targetAddress: "10.0.0.9" });
+        assert.deepEqual([c.kind, c.source, c.format, c.scopeVerdict], ["CAPTURED", "ws-1 shell", 3, "IN_SCOPE"]);
+        assert.deepEqual(await verifyChain(db, engagement.id), { ok: true, entries: 1 });
+    });
+
+    test("a written entry can point at the captured entry it accounts for, and at nothing else", async () => {
+        await append({ summary: "Recon" });
+        await append({ summary: "Shell command on ws-1", kind: "CAPTURED", source: "ws-1 shell", command: "nmap 10.0.0.9" });
+        await assert.rejects(append({ summary: "x", writesUpSeq: 1 }), (e) => e.field === "writesUpSeq");
+        await assert.rejects(append({ summary: "x", writesUpSeq: 7 }), (e) => e.field === "writesUpSeq");
+        await assert.rejects(append({ summary: "x", kind: "CAPTURED", source: "ws-1 shell", writesUpSeq: 2 }), (e) => e.field === "writesUpSeq");
+        const account = await append({ summary: "Service scan of the web host; 443 and 8443 open", writesUpSeq: 2 });
+        assert.equal(account.writesUpSeq, 2);
+        assert.deepEqual(await verifyChain(db, engagement.id), { ok: true, entries: 3 });
+    });
+
+    test("changing what recorded an entry, or what it writes up, is found", async () => {
+        await append({ summary: "Shell command on ws-1", kind: "CAPTURED", source: "ws-1 shell" });
+        await append({ summary: "Scanned", writesUpSeq: 1 });
+        await db.$executeRaw`UPDATE OperatorLogEntry SET source = 'ws-2 shell' WHERE seq = 1`;
+        assert.equal((await verifyChain(db, engagement.id)).seq, 1);
+        await db.$executeRaw`UPDATE OperatorLogEntry SET source = 'ws-1 shell' WHERE seq = 1`;
+        await db.$executeRaw`UPDATE OperatorLogEntry SET writesUpSeq = NULL WHERE seq = 2`;
+        assert.equal((await verifyChain(db, engagement.id)).seq, 2);
+    });
+
+    test("an entry from before capture (format 2) cannot be turned into a captured one", async () => {
+        const older = {
+            engagementId: engagement.id, seq: 1, occurredAt: now, recordedAt: now, backdated: false, operator: "u1",
+            summary: "Old entry", command: null, output: null, tool: null, targetAddress: null, scopeVerdict: null,
+            correctsSeq: null, prevDigest: GENESIS, format: 2, kind: "ACTION", approvedBy: null,
+        };
+        await db.operatorLogEntry.create({ data: { ...older, entryDigest: digest(older) } });
+        await append({ summary: "New entry" });
+        assert.deepEqual(await verifyChain(db, engagement.id), { ok: true, entries: 2 });
+        await db.$executeRaw`UPDATE OperatorLogEntry SET kind = 'CAPTURED', source = 'ws-1 shell' WHERE seq = 1`;
+        assert.equal((await verifyChain(db, engagement.id)).seq, 1);
     });
 
     test("verifies across pages", async () => {

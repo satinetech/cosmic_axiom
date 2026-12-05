@@ -37,7 +37,16 @@ const iso = (d) => new Date(d).toISOString();
 const orNull = (v) => (v === undefined ? null : v);
 
 // The canonical form new entries are written in.
-export const CURRENT_FORMAT = 2;
+export const CURRENT_FORMAT = 3;
+
+// ACTION and DECISION are written by a person. CAPTURED is recorded by a tool
+// as the work happens -- a command run in a shell, a call made by an agent --
+// and attributed to the person it was done by or for. A captured entry says
+// what recorded it (source) and is never a substitute for an account in words:
+// a person writes one up as an ACTION that points back at it (writesUpSeq).
+export const KINDS = ["ACTION", "DECISION", "CAPTURED"];
+
+const SOURCE_MAX = 120;
 
 /**
  * The exact bytes an entry's digest covers. A fixed-order array rather than an
@@ -46,14 +55,15 @@ export const CURRENT_FORMAT = 2;
  *
  *   oplog-v1  the original fields
  *   oplog-v2  v1 plus kind and approvedBy
+ *   oplog-v3  v2 plus source and writesUpSeq
  */
 export function canonical(entry) {
     const attachments = (entry.attachments || [])
         .map((a) => [a.sha256, orNull(a.label)])
         .sort((a, b) => (a[0] + "\0" + (a[1] ?? "")).localeCompare(b[0] + "\0" + (b[1] ?? "")));
-    const v2 = (entry.format ?? 1) === 2;
+    const format = entry.format ?? 1;
     return JSON.stringify([
-        v2 ? "oplog-v2" : "oplog-v1",
+        `oplog-v${format}`,
         entry.engagementId,
         entry.seq,
         iso(entry.occurredAt),
@@ -67,7 +77,8 @@ export function canonical(entry) {
         orNull(entry.targetAddress),
         orNull(entry.scopeVerdict),
         orNull(entry.correctsSeq),
-        ...(v2 ? [entry.kind ?? "ACTION", orNull(entry.approvedBy)] : []),
+        ...(format >= 2 ? [entry.kind ?? "ACTION", orNull(entry.approvedBy)] : []),
+        ...(format >= 3 ? [orNull(entry.source), orNull(entry.writesUpSeq)] : []),
         attachments,
         entry.prevDigest,
     ]);
@@ -137,10 +148,24 @@ export async function appendEntry(db, input, { now = new Date(), attempts = 5 } 
         throw new OplogError("occurredAt", "is in the future");
     }
     const kind = input.kind ?? "ACTION";
-    if (!["ACTION", "DECISION"].includes(kind)) throw new OplogError("kind", "must be ACTION or DECISION");
+    if (!KINDS.includes(kind)) throw new OplogError("kind", `must be one of ${KINDS.join(", ")}`);
     const approvedBy = typeof input.approvedBy === "string" && input.approvedBy.trim() ? input.approvedBy.trim() : null;
     if (kind === "DECISION" && !approvedBy) {
         throw new OplogError("approvedBy", "is required for a decision: who authorised it");
+    }
+    const source = typeof input.source === "string" && input.source.trim() ? input.source.trim() : null;
+    if (kind === "CAPTURED" && !source) throw new OplogError("source", "is required for a captured entry: what recorded it");
+    if (kind !== "CAPTURED" && source) throw new OplogError("source", "is only for captured entries");
+    if (source && source.length > SOURCE_MAX) throw new OplogError("source", `is longer than ${SOURCE_MAX} characters`);
+    const writesUpSeq = orNull(input.writesUpSeq);
+    if (writesUpSeq !== null) {
+        if (kind === "CAPTURED") throw new OplogError("writesUpSeq", "a captured entry cannot write up another");
+        const captured = Number.isInteger(writesUpSeq) && writesUpSeq >= 1
+            ? await db.operatorLogEntry.findUnique({
+                where: { engagementId_seq: { engagementId, seq: writesUpSeq } }, select: { kind: true },
+            })
+            : null;
+        if (captured?.kind !== "CAPTURED") throw new OplogError("writesUpSeq", `no captured entry ${writesUpSeq} to write up`);
     }
     for (const a of input.attachments || []) {
         if (!/^[0-9a-f]{64}$/.test(a.sha256 ?? "")) throw new OplogError("attachments", `not a sha256: ${a.sha256}`);
@@ -174,6 +199,8 @@ export async function appendEntry(db, input, { now = new Date(), attempts = 5 } 
             correctsSeq: orNull(input.correctsSeq),
             kind,
             approvedBy,
+            source,
+            writesUpSeq,
             format: CURRENT_FORMAT,
             prevDigest: last?.entryDigest ?? GENESIS,
         };
@@ -212,9 +239,14 @@ export async function verifyChain(db, engagementId, { pageSize = 500 } = {}) {
             if (entry.seq !== expectedSeq) return fail(`expected entry ${expectedSeq} next; entries are missing or renumbered`);
             if (entry.prevDigest !== prev) return fail("does not follow the entry before it");
             const format = entry.format ?? 1;
-            // A v1 digest does not cover kind or approvedBy, and v1 predates
-            // decisions: a v1 entry claiming either was changed afterwards.
-            if (![1, 2].includes(format) || (format === 1 && ((entry.kind ?? "ACTION") !== "ACTION" || entry.approvedBy))) {
+            // A digest covers only the fields of its own form, so an entry
+            // claiming a field its form predates was changed afterwards: v1
+            // predates kind and approvedBy, and v1 and v2 predate captured
+            // entries, source and writesUpSeq.
+            const kind = entry.kind ?? "ACTION";
+            if (![1, 2, 3].includes(format)
+                || (format === 1 && (kind !== "ACTION" || entry.approvedBy))
+                || (format < 3 && (kind === "CAPTURED" || entry.source || entry.writesUpSeq != null))) {
                 return fail("has been changed since it was written");
             }
             if (digest(entry) !== entry.entryDigest) return fail("has been changed since it was written");

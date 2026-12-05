@@ -6,13 +6,17 @@ import axios from "axios";
 
 const LOG_PAGE = 500;
 
-/** Every operator log entry, following forge's `after` paging. */
+/**
+ * Every entry a person wrote, following forge's `after` paging. Captured
+ * entries are left in the workspace: a report carries the team's account of
+ * what it did, not every command behind it.
+ */
 async function readLog(forgeUrl, engagementId, headers) {
     const entries = [];
     for (;;) {
         const after = entries.length ? entries[entries.length - 1].seq : 0;
         const { data } = await axios.get(`${forgeUrl}/engagement/${engagementId}/log`, {
-            headers, params: { after, limit: LOG_PAGE },
+            headers, params: { after, limit: LOG_PAGE, kinds: "ACTION,DECISION" },
         });
         entries.push(...data);
         if (data.length < LOG_PAGE) return entries;
@@ -42,7 +46,7 @@ export function toIncident({ timeline, indicators, assets, log, users }) {
             approvedBy: e.approvedBy,
             operator: operator(e.operator),
         })),
-        actions: current.filter((e) => e.kind !== "DECISION").map((e) => ({
+        actions: current.filter((e) => (e.kind ?? "ACTION") === "ACTION").map((e) => ({
             occurredAt: e.occurredAt,
             summary: e.summary,
             operator: operator(e.operator),

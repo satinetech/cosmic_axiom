@@ -31,10 +31,12 @@ function forward(method, path, failure) {
     };
 }
 
-// GET /engagement/:id/log - entries, paged with ?after=<seq>&limit=<n>
+// GET /engagement/:id/log - entries, paged with ?after=<seq>&limit=<n>, narrowed with ?kinds=
 router.get("/:id/log", authenticateRequest, forward("get", "/log", "Failed to read operator log"));
 // POST /engagement/:id/log - append an entry
 router.post("/:id/log", authenticateRequest, forward("post", "/log", "Failed to append to operator log"));
+// GET /engagement/:id/log/counts - how many entries of each kind
+router.get("/:id/log/counts", authenticateRequest, forward("get", "/log/counts", "Failed to count operator log entries"));
 // GET /engagement/:id/log/verify - check the hash chain
 router.get("/:id/log/verify", authenticateRequest, forward("get", "/log/verify", "Failed to verify operator log"));
 

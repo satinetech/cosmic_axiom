@@ -78,6 +78,22 @@ describe("/engagement/:id/log", { skip: url ? false : "TEST_DATABASE_URL not set
         assert.equal((await call("GET", `${log()}?after=-1`)).status, 400);
     });
 
+    test("captured entries are written, counted, and left out on request", async () => {
+        await call("POST", log(), { summary: "Recon" });
+        const captured = await call("POST", log(), { summary: "Shell command on ws-1", kind: "CAPTURED", source: "ws-1 shell", command: "id" });
+        assert.equal(captured.status, 201);
+        assert.equal(captured.body.source, "ws-1 shell");
+        assert.equal((await call("POST", log(), { summary: "x", kind: "CAPTURED" })).body.field, "source");
+        const account = await call("POST", log(), { summary: "Confirmed the foothold runs as www-data", writesUpSeq: 2 });
+        assert.equal(account.body.writesUpSeq, 2);
+
+        assert.deepEqual((await call("GET", `${log()}/counts`)).body, { ACTION: 2, DECISION: 0, CAPTURED: 1 });
+        assert.deepEqual((await call("GET", `${log()}?kinds=ACTION,DECISION`)).body.map((e) => e.seq), [1, 3]);
+        assert.deepEqual((await call("GET", `${log()}?kinds=CAPTURED`)).body.map((e) => e.seq), [2]);
+        assert.deepEqual((await call("GET", log())).body.map((e) => e.seq), [1, 2, 3]);
+        assert.equal((await call("GET", `${log()}?kinds=NOTES`)).status, 400);
+    });
+
     test("verification reports the chain and says what it does not prove", async () => {
         await call("POST", log(), { summary: "a" });
         await call("POST", log(), { summary: "b" });

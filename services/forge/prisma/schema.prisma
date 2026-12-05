@@ -280,13 +280,20 @@ model OperatorLogEntry {
   correctsSeq   Int?
 
   // ACTION: something the team did. DECISION: something decided -- contain,
-  // reset, notify -- with who authorised it.
+  // reset, notify -- with who authorised it. CAPTURED: recorded by a tool as
+  // the work happened, attributed to `operator`.
   kind          OplogKind  @default(ACTION)
   approvedBy    String?
 
+  // CAPTURED only: what recorded the entry, e.g. "ws-1 shell".
+  source        String?
+  // On an entry a person wrote: the captured entry it is the account of.
+  writesUpSeq   Int?
+
   // Which canonical form entryDigest covers (src/oplog/chain.js). 1 predates
-  // kind and approvedBy; new entries are written as 2. Existing entries keep
-  // the form they were hashed in, so their digests still verify.
+  // kind and approvedBy, 2 predates source and writesUpSeq; new entries are
+  // written as 3. Existing entries keep the form they were hashed in, so their
+  // digests still verify.
   format        Int        @default(1)
 
   // The chain: prevDigest is the previous entry's entryDigest (64 zeros for
@@ -298,11 +305,13 @@ model OperatorLogEntry {
   attachments   OplogAttachment[]
 
   @@unique([engagementId, seq])
+  @@index([engagementId, kind, seq])
 }
 
 enum OplogKind {
   ACTION
   DECISION
+  CAPTURED
 }
 
 enum ScopeVerdict {

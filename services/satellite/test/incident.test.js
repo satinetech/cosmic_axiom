@@ -16,6 +16,15 @@ test("splits the log into decisions and actions", () => {
     assert.deepEqual(incident.actions.map((a) => [a.summary, a.targetAddress]), [["entry 1", null], ["entry 3", "10.0.0.5"]]);
 });
 
+test("leaves captured entries out of the report", () => {
+    const incident = toIncident({
+        timeline: [], indicators: [], assets: [], users: [],
+        log: [entry(1), entry(2, { kind: "CAPTURED", source: "ws-1 shell" })],
+    });
+    assert.deepEqual(incident.actions.map((a) => a.summary), ["entry 1"]);
+    assert.deepEqual(incident.decisions, []);
+});
+
 test("leaves out entries a later entry corrects", () => {
     const incident = toIncident({
         timeline: [], indicators: [], assets: [], users: [],

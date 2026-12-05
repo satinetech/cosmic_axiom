@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import { authenticateRequest } from "../middleware/authenticateRequest.js";
-import { appendEntry, verifyChain, OplogError } from "../oplog/chain.js";
+import { appendEntry, verifyChain, OplogError, KINDS } from "../oplog/chain.js";
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -18,8 +18,14 @@ const operatorOf = (req) => req.tokenPayload?.payload?.sub ?? null;
 
 const PAGE_MAX = 500;
 
-// GET /engagement/:id/log?after=<seq>&limit=<n> - entries in order, a page at a time
+// GET /engagement/:id/log?after=<seq>&limit=<n>&kinds=<KIND,KIND> - entries in
+// order, a page at a time. `kinds` narrows to those kinds: captured entries can
+// outnumber written ones many times over, and most readers want only the latter.
 router.get("/:id/log", authenticateRequest, async (req, res) => {
+    const kinds = typeof req.query.kinds === "string" && req.query.kinds !== "" ? req.query.kinds.split(",") : null;
+    if (kinds && !kinds.every((k) => KINDS.includes(k))) {
+        return res.status(400).json({ error: `kinds must be a comma-separated list of ${KINDS.join(", ")}` });
+    }
     const after = Number.parseInt(req.query.after ?? "0", 10);
     const limit = Math.min(Number.parseInt(req.query.limit ?? "100", 10) || 100, PAGE_MAX);
     if (!Number.isInteger(after) || after < 0 || limit < 1) {
@@ -27,7 +33,7 @@ router.get("/:id/log", authenticateRequest, async (req, res) => {
     }
     try {
         const entries = await prisma.operatorLogEntry.findMany({
-            where: { engagementId: req.params.id, seq: { gt: after } },
+            where: { engagementId: req.params.id, seq: { gt: after }, ...(kinds ? { kind: { in: kinds } } : {}) },
             orderBy: { seq: "asc" },
             take: limit,
             include: { attachments: { select: { sha256: true, label: true } } },
@@ -44,11 +50,13 @@ router.post("/:id/log", authenticateRequest, async (req, res) => {
     const operator = operatorOf(req);
     if (!operator) return res.status(401).json({ error: "The token does not identify a user" });
 
-    const { summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy } = req.body ?? {};
+    const {
+        summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy, source, writesUpSeq,
+    } = req.body ?? {};
     try {
         const entry = await appendEntry(prisma, {
             engagementId: req.params.id, operator,
-            summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy,
+            summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy, source, writesUpSeq,
         });
         res.status(201).json(entry);
     } catch (err) {
@@ -58,6 +66,21 @@ router.post("/:id/log", authenticateRequest, async (req, res) => {
         }
         console.error("Failed to append to operator log:", err.message);
         res.status(500).json({ error: "Failed to append to operator log" });
+    }
+});
+
+// GET /engagement/:id/log/counts - how many entries of each kind
+router.get("/:id/log/counts", authenticateRequest, async (req, res) => {
+    try {
+        const groups = await prisma.operatorLogEntry.groupBy({
+            by: ["kind"], where: { engagementId: req.params.id }, _count: { _all: true },
+        });
+        const counts = Object.fromEntries(KINDS.map((k) => [k, 0]));
+        for (const g of groups) counts[g.kind] = g._count._all;
+        res.json(counts);
+    } catch (err) {
+        console.error("Failed to count operator log entries:", err.message);
+        res.status(500).json({ error: "Failed to count operator log entries" });
     }
 });
 
