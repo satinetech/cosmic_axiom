@@ -49,6 +49,7 @@ describe("seedEngagement, in MySQL", { skip: url ? false : "TEST_DATABASE_URL no
     before(() => { db = new PrismaClient({ datasources: { db: { url } } }); });
     after(() => db?.$disconnect());
     beforeEach(async () => {
+        await db.oplogOutput.deleteMany();
         await db.oplogAttachment.deleteMany();
         await db.operatorLogEntry.deleteMany();
         await db.scope.deleteMany();

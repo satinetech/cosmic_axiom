@@ -27,6 +27,8 @@ function localInputValue(date) {
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+const size = (bytes) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
+
 const emptyForm = () => ({ kind: "ACTION", approvedBy: "", summary: "", earlier: false, occurredAt: "", targetAddress: "", tool: "", command: "", output: "", correctsSeq: "", writesUpSeq: "" });
 
 // Standalone at /engagements/:engagementId/log, or embedded as a tab of the
@@ -49,6 +51,8 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
     // Captured entries -- commands recorded by a tool as they ran -- can
     // outnumber written ones many times over, so they are fetched only when asked for.
     const [showCaptured, setShowCaptured] = useState(false);
+    // What captured commands printed, fetched when asked for: seq -> { content } | { error } | { loading }.
+    const [kept, setKept] = useState({});
     const [counts, setCounts] = useState(null);
     const summaryRef = useRef(null);
 
@@ -101,6 +105,18 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
 
     // Start an entry that is the account, in words, of a captured one: what was
     // run is carried over, why and what it showed is the person's to write.
+    const toggleKept = async (seq) => {
+        if (kept[seq]) return setKept((k) => ({ ...k, [seq]: { ...k[seq], open: !k[seq].open } }));
+        setKept((k) => ({ ...k, [seq]: { open: true, loading: true } }));
+        try {
+            const res = await fetch(`${API}/engagement/${engagementId}/log/${seq}/output`, { headers: authHeaders() });
+            const data = await res.json().catch(() => ({}));
+            setKept((k) => ({ ...k, [seq]: res.ok ? { open: true, content: data.content } : { open: true, error: res.status === 404 ? "The output is no longer kept." : data.error || "Could not read the output." } }));
+        } catch {
+            setKept((k) => ({ ...k, [seq]: { open: true, error: "Could not read the output." } }));
+        }
+    };
+
     const writeUp = (e) => {
         setForm({
             ...emptyForm(), writesUpSeq: e.seq, earlier: true, occurredAt: localInputValue(new Date(e.occurredAt)),
@@ -337,6 +353,20 @@ function OperatorLog({ engagementId: engagementIdProp, embedded = false } = {}) 
                                     </div>
                                     {e.command && <pre className="mt-1.5 text-xs font-mono whitespace-pre-wrap break-all text-gray-800 dark:text-gray-200">{e.command}</pre>}
                                     <p className="mt-1 text-xs text-gray-500">{e.summary}</p>
+                                    {e.keptOutput && (
+                                        <div className="mt-1">
+                                            <button type="button" onClick={() => toggleKept(e.seq)} aria-expanded={!!kept[e.seq]?.open}
+                                                title={`sha256 ${e.keptOutput.sha256}`}
+                                                className="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 flex items-center gap-1">
+                                                {kept[e.seq]?.open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Output · {size(e.keptOutput.bytes)}
+                                            </button>
+                                            {kept[e.seq]?.open && (
+                                                kept[e.seq].loading ? <p className="mt-1 text-xs text-gray-500">Reading…</p>
+                                                : kept[e.seq].error ? <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">{kept[e.seq].error}</p>
+                                                : <pre className="mt-1 rounded bg-white dark:bg-gray-900 p-2 text-xs font-mono whitespace-pre-wrap break-all text-gray-800 dark:text-gray-200 max-h-96 overflow-auto">{kept[e.seq].content}</pre>
+                                            )}
+                                        </div>
+                                    )}
                                 </li>
                             );
                         }

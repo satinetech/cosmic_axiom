@@ -48,6 +48,12 @@ export const KINDS = ["ACTION", "DECISION", "CAPTURED"];
 
 const SOURCE_MAX = 120;
 
+// What a captured command printed is kept beside the entry, not in it: the
+// entry carries an attachment labelled OUTPUT_LABEL holding the text's sha256,
+// and the digest covers that. See OplogOutput in the schema for why.
+export const OUTPUT_LABEL = "output";
+export const KEPT_OUTPUT_MAX_BYTES = 256 * 1024;
+
 /**
  * The exact bytes an entry's digest covers. A fixed-order array rather than an
  * object, so the result can never depend on key order. The leading tag names
@@ -128,7 +134,11 @@ export function scopeVerdict(targetAddress, scopes) {
 
 // --- writing ------------------------------------------------------------------
 
-const ENTRY_INCLUDE = { attachments: { select: { sha256: true, label: true } } };
+export const ENTRY_INCLUDE = {
+    attachments: { select: { sha256: true, label: true } },
+    // Never the text itself: a page of entries would carry megabytes nobody asked for.
+    keptOutput: { select: { sha256: true, bytes: true } },
+};
 
 /**
  * Appends an entry and returns it. `operator` comes from the caller's token,
@@ -170,6 +180,14 @@ export async function appendEntry(db, input, { now = new Date(), attempts = 5 } 
     for (const a of input.attachments || []) {
         if (!/^[0-9a-f]{64}$/.test(a.sha256 ?? "")) throw new OplogError("attachments", `not a sha256: ${a.sha256}`);
     }
+    let keptOutput = null;
+    if (input.keptOutput !== undefined && input.keptOutput !== null && input.keptOutput !== "") {
+        if (kind !== "CAPTURED") throw new OplogError("keptOutput", "is only for captured entries");
+        if (typeof input.keptOutput !== "string") throw new OplogError("keptOutput", "must be text");
+        const bytes = Buffer.byteLength(input.keptOutput, "utf8");
+        if (bytes > KEPT_OUTPUT_MAX_BYTES) throw new OplogError("keptOutput", `is larger than ${KEPT_OUTPUT_MAX_BYTES} bytes`);
+        keptOutput = { sha256: crypto.createHash("sha256").update(input.keptOutput, "utf8").digest("hex"), bytes, content: input.keptOutput };
+    }
 
     const engagement = await db.engagement.findUnique({ where: { id: engagementId }, include: { scopes: true } });
     if (!engagement) throw new OplogError("engagementId", "no such engagement");
@@ -205,9 +223,15 @@ export async function appendEntry(db, input, { now = new Date(), attempts = 5 } 
             prevDigest: last?.entryDigest ?? GENESIS,
         };
         const attachments = (input.attachments || []).map((a) => ({ sha256: a.sha256, label: orNull(a.label) }));
+        if (keptOutput) attachments.push({ sha256: keptOutput.sha256, label: OUTPUT_LABEL });
         try {
             return await db.operatorLogEntry.create({
-                data: { ...entry, entryDigest: digest({ ...entry, attachments }), attachments: { create: attachments } },
+                data: {
+                    ...entry,
+                    entryDigest: digest({ ...entry, attachments }),
+                    attachments: { create: attachments },
+                    ...(keptOutput ? { keptOutput: { create: keptOutput } } : {}),
+                },
                 include: ENTRY_INCLUDE,
             });
         } catch (err) {

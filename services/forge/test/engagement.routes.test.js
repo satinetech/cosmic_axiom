@@ -35,6 +35,7 @@ describe("engagement profile", { skip: url ? false : "TEST_DATABASE_URL not set"
     });
 
     beforeEach(async () => {
+        await db.oplogOutput.deleteMany();
         await db.oplogAttachment.deleteMany();
         await db.operatorLogEntry.deleteMany();
         await db.scope.deleteMany();

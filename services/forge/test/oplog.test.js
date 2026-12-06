@@ -123,6 +123,7 @@ describe("the chain, in MySQL", { skip: url ? false : "TEST_DATABASE_URL not set
     before(() => { db = new PrismaClient({ datasources: { db: { url } } }); });
     after(() => db?.$disconnect());
     beforeEach(async () => {
+        await db.oplogOutput.deleteMany();
         await db.oplogAttachment.deleteMany();
         await db.operatorLogEntry.deleteMany();
         await db.scope.deleteMany();
@@ -198,6 +199,7 @@ describe("the chain, in MySQL", { skip: url ? false : "TEST_DATABASE_URL not set
 
     test("a removed attachment is found", async () => {
         await append({ summary: "with file", attachments: [{ sha256: "d".repeat(64) }] });
+        await db.oplogOutput.deleteMany();
         await db.oplogAttachment.deleteMany();
         assert.equal((await verifyChain(db, engagement.id)).problem, "has been changed since it was written");
     });

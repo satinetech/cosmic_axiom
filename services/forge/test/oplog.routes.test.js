@@ -23,6 +23,7 @@ describe("/engagement/:id/log", { skip: url ? false : "TEST_DATABASE_URL not set
         const { PrismaClient } = await import("@prisma/client");
         db = new PrismaClient();
         const app = express();
+        app.use("/engagement/:id/log", express.json({ limit: "1mb" }));
         app.use(express.json());
         app.use("/", routes);
         server = app.listen(0);
@@ -36,6 +37,7 @@ describe("/engagement/:id/log", { skip: url ? false : "TEST_DATABASE_URL not set
     });
 
     beforeEach(async () => {
+        await db.oplogOutput.deleteMany();
         await db.oplogAttachment.deleteMany();
         await db.operatorLogEntry.deleteMany();
         await db.scope.deleteMany();
@@ -92,6 +94,36 @@ describe("/engagement/:id/log", { skip: url ? false : "TEST_DATABASE_URL not set
         assert.deepEqual((await call("GET", `${log()}?kinds=CAPTURED`)).body.map((e) => e.seq), [2]);
         assert.deepEqual((await call("GET", log())).body.map((e) => e.seq), [1, 2, 3]);
         assert.equal((await call("GET", `${log()}?kinds=NOTES`)).status, 400);
+    });
+
+    test("what a captured command printed is kept beside the entry, under its hash", async () => {
+        const printed = "uid=33(www-data) gid=33(www-data)\n";
+        const sha256 = (await import("crypto")).createHash("sha256").update(printed).digest("hex");
+        const captured = await call("POST", log(), { summary: "Shell command on ws-1", kind: "CAPTURED", source: "ws-1 shell", command: "id", keptOutput: printed });
+        assert.equal(captured.status, 201);
+        assert.deepEqual(captured.body.keptOutput, { sha256, bytes: printed.length });
+        assert.deepEqual(captured.body.attachments, [{ sha256, label: "output" }]);
+
+        // A page of entries says there is output and how much, never the text.
+        const [listed] = (await call("GET", log())).body;
+        assert.deepEqual(listed.keptOutput, { sha256, bytes: printed.length });
+        assert.equal(listed.output, null);
+        assert.deepEqual((await call("GET", `${log()}/1/output`)).body, { seq: 1, sha256, bytes: printed.length, content: printed });
+
+        // Only a captured entry has it, and not without limit.
+        assert.equal((await call("POST", log(), { summary: "x", keptOutput: "y" })).body.field, "keptOutput");
+        const big = await call("POST", log(), { summary: "x", kind: "CAPTURED", source: "s", keptOutput: "a".repeat(256 * 1024 + 1) });
+        assert.equal(big.status, 400);
+        assert.equal(big.body.field, "keptOutput");
+        await call("POST", log(), { summary: "Recon" });
+        assert.equal((await call("GET", `${log()}/2/output`)).status, 404);
+        assert.equal((await call("GET", `${log()}/x/output`)).status, 400);
+
+        // Removing the text leaves the chain whole: the entry still holds its hash.
+        await db.oplogOutput.deleteMany();
+        assert.equal((await call("GET", `${log()}/1/output`)).status, 404);
+        assert.equal((await call("GET", `${log()}/verify`)).body.ok, true);
+        assert.deepEqual((await call("GET", log())).body[0].attachments, [{ sha256, label: "output" }]);
     });
 
     test("verification reports the chain and says what it does not prove", async () => {

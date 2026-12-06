@@ -303,6 +303,7 @@ model OperatorLogEntry {
   entryDigest   String     @unique @db.Char(64)
 
   attachments   OplogAttachment[]
+  keptOutput    OplogOutput?
 
   @@unique([engagementId, seq])
   @@index([engagementId, kind, seq])
@@ -323,6 +324,20 @@ enum ScopeVerdict {
 // A file attached to an entry, by content hash: the same sha256 that names it
 // in the evidence store, so the reference holds across services without a
 // foreign key. Attachments are part of the entry's digest.
+// What a captured entry's command printed, kept beside the log and not in it.
+// The entry's digest covers only the sha256 of this text, as an attachment
+// labelled "output". So the text -- a client's data, sometimes a credential --
+// can be removed later without breaking the chain, and the entry still says
+// exactly what was removed.
+model OplogOutput {
+  entry   OperatorLogEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)
+  entryId String           @id
+  sha256  String           @db.Char(64)
+  // The size of content in bytes, as UTF-8.
+  bytes   Int
+  content String           @db.MediumText
+}
+
 model OplogAttachment {
   id      String           @id @default(uuid())
   entry   OperatorLogEntry @relation(fields: [entryId], references: [id], onDelete: Restrict)

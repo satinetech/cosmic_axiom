@@ -19,6 +19,8 @@ app.use(morgan('dev'));
 // Express's 100 KB default, which rejects any real screenshot with a 413. Every
 // other route keeps the default.
 app.use('/images', express.json({ limit: process.env.IMAGE_BODY_LIMIT || '10mb' }));
+// A captured operator log entry may carry what its command printed.
+app.use('/engagement/:id/log', express.json({ limit: '1mb' }));
 app.use(express.json());
 
 // Unauthenticated liveness probe, mounted ahead of the

@@ -1,7 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import { authenticateRequest } from "../middleware/authenticateRequest.js";
-import { appendEntry, verifyChain, OplogError, KINDS } from "../oplog/chain.js";
+import { appendEntry, verifyChain, OplogError, KINDS, ENTRY_INCLUDE } from "../oplog/chain.js";
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -36,7 +36,7 @@ router.get("/:id/log", authenticateRequest, async (req, res) => {
             where: { engagementId: req.params.id, seq: { gt: after }, ...(kinds ? { kind: { in: kinds } } : {}) },
             orderBy: { seq: "asc" },
             take: limit,
-            include: { attachments: { select: { sha256: true, label: true } } },
+            include: ENTRY_INCLUDE,
         });
         res.json(entries);
     } catch (err) {
@@ -52,11 +52,13 @@ router.post("/:id/log", authenticateRequest, async (req, res) => {
 
     const {
         summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy, source, writesUpSeq,
+        keptOutput,
     } = req.body ?? {};
     try {
         const entry = await appendEntry(prisma, {
             engagementId: req.params.id, operator,
             summary, occurredAt, command, output, tool, targetAddress, correctsSeq, attachments, kind, approvedBy, source, writesUpSeq,
+            keptOutput,
         });
         res.status(201).json(entry);
     } catch (err) {
@@ -81,6 +83,28 @@ router.get("/:id/log/counts", authenticateRequest, async (req, res) => {
     } catch (err) {
         console.error("Failed to count operator log entries:", err.message);
         res.status(500).json({ error: "Failed to count operator log entries" });
+    }
+});
+
+// GET /engagement/:id/log/:seq/output - what a captured entry's command printed.
+// Kept beside the entry, which holds only its sha256; 404 when none was kept
+// or it has since been removed.
+router.get("/:id/log/:seq/output", authenticateRequest, async (req, res) => {
+    const seq = Number.parseInt(req.params.seq, 10);
+    if (!Number.isInteger(seq) || seq < 1 || String(seq) !== req.params.seq) {
+        return res.status(400).json({ error: "seq must be a whole number" });
+    }
+    try {
+        const entry = await prisma.operatorLogEntry.findUnique({
+            where: { engagementId_seq: { engagementId: req.params.id, seq } },
+            select: { keptOutput: true },
+        });
+        if (!entry?.keptOutput) return res.status(404).json({ error: "No output is kept for this entry" });
+        const { sha256, bytes, content } = entry.keptOutput;
+        res.json({ seq, sha256, bytes, content });
+    } catch (err) {
+        console.error("Failed to read kept output:", err.message);
+        res.status(500).json({ error: "Failed to read kept output" });
     }
 });
 

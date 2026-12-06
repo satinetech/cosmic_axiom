@@ -14,7 +14,8 @@ function forward(method, path, failure) {
         try {
             const response = await axios({
                 method,
-                url: `${FORGE_URL}/engagement/${encodeURIComponent(req.params.id)}${path}`,
+                url: `${FORGE_URL}/engagement/${encodeURIComponent(req.params.id)}${typeof path === "function" ? path(req) : path}`,
+                maxBodyLength: Infinity,
                 params: req.query,
                 data: method === "post" ? req.body : undefined,
                 headers: { Authorization: req.headers.authorization },
@@ -37,6 +38,9 @@ router.get("/:id/log", authenticateRequest, forward("get", "/log", "Failed to re
 router.post("/:id/log", authenticateRequest, forward("post", "/log", "Failed to append to operator log"));
 // GET /engagement/:id/log/counts - how many entries of each kind
 router.get("/:id/log/counts", authenticateRequest, forward("get", "/log/counts", "Failed to count operator log entries"));
+// GET /engagement/:id/log/:seq/output - what a captured entry's command printed
+router.get("/:id/log/:seq/output", authenticateRequest,
+    forward("get", (req) => `/log/${encodeURIComponent(req.params.seq)}/output`, "Failed to read kept output"));
 // GET /engagement/:id/log/verify - check the hash chain
 router.get("/:id/log/verify", authenticateRequest, forward("get", "/log/verify", "Failed to verify operator log"));
 

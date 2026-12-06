@@ -12,6 +12,8 @@ const port = process.env.PORT || 3002;
 
 app.use(cors());
 app.use(morgan('dev'));
+// A captured entry may carry what its command printed, up to 256 KiB of text.
+app.use('/engagement/:id/log', express.json({ limit: '1mb' }));
 app.use(express.json());
 
 // Unauthenticated liveness probe, mounted ahead of the
